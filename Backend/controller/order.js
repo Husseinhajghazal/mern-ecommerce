@@ -220,6 +220,12 @@ const requestRefund = catchAsyncErrors(async (req, res, next) => {
       return next(new ErrorHandler("Order not found with this id.", 400));
     }
 
+    if (order.user._id.toString() !== req.user._id.toString()) {
+      return next(
+        new ErrorHandler("You are not authorized to request refund for this order.", 403)
+      );
+    }
+
     const currentStatus = order.status;
     const newStatus = ORDER_STATUSES.PROCESSING_REFUND;
 
@@ -266,16 +272,35 @@ const requestRefund = catchAsyncErrors(async (req, res, next) => {
 });
 
 const acceptRefund = catchAsyncErrors(async (req, res, next) => {
+  const session = await Order.startSession();
+  session.startTransaction();
+
   try {
-    const order = await Order.findById(req.params.id);
+    const order = await Order.findById(req.params.id).session(session);
 
     if (!order) {
+      await session.abortTransaction();
+      session.endSession();
       return next(new ErrorHandler("Order not found with this id.", 400));
+    }
+
+    const hasShopItems = order.cart.some(
+      (item) => item.shopId === req.seller._id.toString()
+    );
+
+    if (!hasShopItems) {
+      await session.abortTransaction();
+      session.endSession();
+      return next(
+        new ErrorHandler("You are not authorized to process refund for this order.", 403)
+      );
     }
 
     const currentStatus = order.status;
 
     if (currentStatus !== ORDER_STATUSES.PROCESSING_REFUND) {
+      await session.abortTransaction();
+      session.endSession();
       return next(
         new ErrorHandler(
           `Cannot accept refund for order with status "${currentStatus}".`,
@@ -285,6 +310,8 @@ const acceptRefund = catchAsyncErrors(async (req, res, next) => {
     }
 
     if (order.refundInfo?.stockReturned) {
+      await session.abortTransaction();
+      session.endSession();
       return next(
         new ErrorHandler("Stock has already been returned for this order.", 400)
       );
@@ -304,7 +331,9 @@ const acceptRefund = catchAsyncErrors(async (req, res, next) => {
         refundAmount: order.totalPrice,
       };
 
-      await order.save();
+      await order.save({ session });
+      await session.commitTransaction();
+      session.endSession();
 
       res.status(200).json({
         success: true,
@@ -318,13 +347,17 @@ const acceptRefund = catchAsyncErrors(async (req, res, next) => {
         failedAt: Date.now(),
       };
 
-      await order.save();
+      await order.save({ session });
+      await session.commitTransaction();
+      session.endSession();
 
       return next(
         new ErrorHandler("Refund processing failed. Please try again.", 400)
       );
     }
   } catch (error) {
+    await session.abortTransaction();
+    session.endSession();
     return next(new ErrorHandler(error.message, 500));
   }
 });
@@ -335,6 +368,12 @@ const cancelOrder = catchAsyncErrors(async (req, res, next) => {
 
     if (!order) {
       return next(new ErrorHandler("Order not found with this id.", 400));
+    }
+
+    if (order.user._id.toString() !== req.user._id.toString()) {
+      return next(
+        new ErrorHandler("You are not authorized to cancel this order.", 403)
+      );
     }
 
     const currentStatus = order.status;
@@ -388,6 +427,16 @@ const rejectRefund = catchAsyncErrors(async (req, res, next) => {
 
     if (!order) {
       return next(new ErrorHandler("Order not found with this id.", 400));
+    }
+
+    const hasShopItems = order.cart.some(
+      (item) => item.shopId === req.seller._id.toString()
+    );
+
+    if (!hasShopItems) {
+      return next(
+        new ErrorHandler("You are not authorized to reject refund for this order.", 403)
+      );
     }
 
     const currentStatus = order.status;
