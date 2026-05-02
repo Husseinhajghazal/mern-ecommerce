@@ -4,6 +4,104 @@ const Product = require("../model/product");
 const Event = require("../model/event");
 const ErrorHandler = require("../utils/ErrorHandler");
 
+const ORDER_STATUSES = {
+  PROCESSING: "Processing",
+  TRANSFERRED: "Transferred to delivery partner",
+  ON_THE_WAY: "On the way",
+  DELIVERED: "Delivered",
+  PROCESSING_REFUND: "Processing refund",
+  REFUND_SUCCESS: "Refund Success",
+  REFUND_FAILED: "Refund Failed",
+  CANCELLED: "Cancelled",
+};
+
+const PAYMENT_STATUSES = {
+  PENDING: "Pending",
+  SUCCEEDED: "Succeeded",
+  FAILED: "Failed",
+  REFUNDED: "Refunded",
+};
+
+const isValidStatusTransition = (currentStatus, newStatus) => {
+  const validTransitions = {
+    [ORDER_STATUSES.PROCESSING]: [
+      ORDER_STATUSES.TRANSFERRED,
+      ORDER_STATUSES.CANCELLED,
+    ],
+    [ORDER_STATUSES.TRANSFERRED]: [
+      ORDER_STATUSES.ON_THE_WAY,
+    ],
+    [ORDER_STATUSES.ON_THE_WAY]: [
+      ORDER_STATUSES.DELIVERED,
+    ],
+    [ORDER_STATUSES.DELIVERED]: [
+      ORDER_STATUSES.PROCESSING_REFUND,
+    ],
+    [ORDER_STATUSES.PROCESSING_REFUND]: [
+      ORDER_STATUSES.REFUND_SUCCESS,
+      ORDER_STATUSES.REFUND_FAILED,
+    ],
+    [ORDER_STATUSES.REFUND_SUCCESS]: [],
+    [ORDER_STATUSES.REFUND_FAILED]: [
+      ORDER_STATUSES.PROCESSING_REFUND,
+    ],
+    [ORDER_STATUSES.CANCELLED]: [],
+  };
+
+  return validTransitions[currentStatus]?.includes(newStatus) || false;
+};
+
+const returnStock = async (cartItems) => {
+  for (const item of cartItems) {
+    const product = await Product.findById(item._id);
+
+    if (product) {
+      product.stock += item.qty;
+      product.sold_out = Math.max(0, (product.sold_out || 0) - item.qty);
+      await product.save();
+    } else {
+      const event = await Event.findById(item._id);
+      if (event) {
+        event.stock += item.qty;
+        event.sold_out = Math.max(0, (event.sold_out || 0) - item.qty);
+        await event.save();
+      }
+    }
+  }
+};
+
+const deductStock = async (cartItems) => {
+  for (const item of cartItems) {
+    const product = await Product.findById(item._id);
+
+    if (product) {
+      if (product.stock < item.qty) {
+        throw new Error(`Product ${product.name} has insufficient stock.`);
+      }
+      product.stock -= item.qty;
+      product.sold_out = (product.sold_out || 0) + item.qty;
+      await product.save();
+    } else {
+      const event = await Event.findById(item._id);
+      if (event) {
+        if (event.stock < item.qty) {
+          throw new Error(`Event ${event.name} has insufficient stock.`);
+        }
+        event.stock -= item.qty;
+        event.sold_out = (event.sold_out || 0) + item.qty;
+        await event.save();
+      }
+    }
+  }
+};
+
+const processRefund = async (order) => {
+  return {
+    success: true,
+    refundId: `refund_${Date.now()}`,
+  };
+};
+
 const CreateOreder = catchAsyncErrors(async (req, res, next) => {
   try {
     const { cart, shippingAddress, user, totalPrice, paymentInfo } = req.body;
@@ -26,7 +124,10 @@ const CreateOreder = catchAsyncErrors(async (req, res, next) => {
         shippingAddress,
         user,
         totalPrice,
-        paymentInfo,
+        paymentInfo: {
+          ...paymentInfo,
+          status: paymentInfo.status || PAYMENT_STATUSES.PENDING,
+        },
       });
       orders.push(order);
     }
@@ -78,47 +179,241 @@ const UpdateOrderStatus = catchAsyncErrors(async (req, res, next) => {
       return next(new ErrorHandler("Order not found with this id.", 400));
     }
 
-    if (req.body.status === "Transferred to delivery partner") {
-      order.cart.forEach(async (item) => {
-        await updateItem(item._id, item.qty);
-      });
+    const newStatus = req.body.status;
+    const currentStatus = order.status;
+
+    if (!isValidStatusTransition(currentStatus, newStatus)) {
+      return next(
+        new ErrorHandler(
+          `Cannot transition order from "${currentStatus}" to "${newStatus}".`,
+          400
+        )
+      );
     }
 
-    if (req.body.status === "Delivered") {
+    if (newStatus === ORDER_STATUSES.TRANSFERRED) {
+      await deductStock(order.cart);
+    }
+
+    if (newStatus === ORDER_STATUSES.DELIVERED) {
       order.deliveredAt = Date.now();
-      order.paymentInfo.status = "Succeeded";
+      order.paymentInfo.status = PAYMENT_STATUSES.SUCCEEDED;
     }
 
-    order.status = req.body.status;
-
+    order.status = newStatus;
     await order.save();
 
     res.status(200).json({
       success: true,
       order,
     });
+  } catch (error) {
+    return next(new ErrorHandler(error.message, 500));
+  }
+});
 
-    async function updateItem(id, qty) {
-      const product = await Product.findById(id);
+const requestRefund = catchAsyncErrors(async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.id);
 
-      if (product) {
-        if (product.stock === 0)
-          return next(new ErrorHandler("There is no more stock.", 400));
+    if (!order) {
+      return next(new ErrorHandler("Order not found with this id.", 400));
+    }
 
-        product.stock -= qty;
-        product.sold_out += qty;
-        await product.save();
+    const currentStatus = order.status;
+    const newStatus = ORDER_STATUSES.PROCESSING_REFUND;
+
+    if (
+      currentStatus === ORDER_STATUSES.PROCESSING_REFUND ||
+      currentStatus === ORDER_STATUSES.REFUND_SUCCESS ||
+      currentStatus === ORDER_STATUSES.CANCELLED
+    ) {
+      return next(
+        new ErrorHandler(
+          `Cannot request refund for order with status "${currentStatus}".`,
+          400
+        )
+      );
+    }
+
+    if (currentStatus !== ORDER_STATUSES.DELIVERED) {
+      return next(
+        new ErrorHandler(
+          "Refund can only be requested for delivered orders.",
+          400
+        )
+      );
+    }
+
+    order.status = newStatus;
+    order.refundInfo = {
+      ...order.refundInfo,
+      requestedAt: Date.now(),
+      refundAmount: order.totalPrice,
+      stockReturned: false,
+    };
+
+    await order.save();
+
+    res.status(200).json({
+      success: true,
+      order,
+      message: "Refund request submitted successfully.",
+    });
+  } catch (error) {
+    return next(new ErrorHandler(error.message, 500));
+  }
+});
+
+const acceptRefund = catchAsyncErrors(async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return next(new ErrorHandler("Order not found with this id.", 400));
+    }
+
+    const currentStatus = order.status;
+
+    if (currentStatus !== ORDER_STATUSES.PROCESSING_REFUND) {
+      return next(
+        new ErrorHandler(
+          `Cannot accept refund for order with status "${currentStatus}".`,
+          400
+        )
+      );
+    }
+
+    if (order.refundInfo?.stockReturned) {
+      return next(
+        new ErrorHandler("Stock has already been returned for this order.", 400)
+      );
+    }
+
+    const refundResult = await processRefund(order);
+
+    if (refundResult.success) {
+      await returnStock(order.cart);
+
+      order.status = ORDER_STATUSES.REFUND_SUCCESS;
+      order.paymentInfo.status = PAYMENT_STATUSES.REFUNDED;
+      order.refundInfo = {
+        ...order.refundInfo,
+        acceptedAt: Date.now(),
+        stockReturned: true,
+        refundAmount: order.totalPrice,
+      };
+
+      await order.save();
+
+      res.status(200).json({
+        success: true,
+        order,
+        message: "Refund processed successfully.",
+      });
+    } else {
+      order.status = ORDER_STATUSES.REFUND_FAILED;
+      order.refundInfo = {
+        ...order.refundInfo,
+        failedAt: Date.now(),
+      };
+
+      await order.save();
+
+      return next(
+        new ErrorHandler("Refund processing failed. Please try again.", 400)
+      );
+    }
+  } catch (error) {
+    return next(new ErrorHandler(error.message, 500));
+  }
+});
+
+const cancelOrder = catchAsyncErrors(async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return next(new ErrorHandler("Order not found with this id.", 400));
+    }
+
+    const currentStatus = order.status;
+
+    if (currentStatus !== ORDER_STATUSES.PROCESSING) {
+      return next(
+        new ErrorHandler(
+          `Cannot cancel order with status "${currentStatus}". Only processing orders can be cancelled.`,
+          400
+        )
+      );
+    }
+
+    order.status = ORDER_STATUSES.CANCELLED;
+    order.refundInfo = {
+      ...order.refundInfo,
+      requestedAt: Date.now(),
+      refundAmount: order.totalPrice,
+      stockReturned: false,
+    };
+
+    if (
+      order.paymentInfo.status === PAYMENT_STATUSES.SUCCEEDED ||
+      order.paymentInfo.status === PAYMENT_STATUSES.PENDING
+    ) {
+      const refundResult = await processRefund(order);
+
+      if (refundResult.success) {
+        order.paymentInfo.status = PAYMENT_STATUSES.REFUNDED;
+        order.refundInfo.acceptedAt = Date.now();
       } else {
-        const event = await Event.findById(id);
-
-        if (event.stock === 0)
-          return next(new ErrorHandler("There is no more stock.", 400));
-
-        event.stock -= qty;
-        event.sold_out += qty;
-        await event.save();
+        order.refundInfo.failedAt = Date.now();
       }
     }
+
+    await order.save();
+
+    res.status(200).json({
+      success: true,
+      order,
+      message: "Order cancelled successfully.",
+    });
+  } catch (error) {
+    return next(new ErrorHandler(error.message, 500));
+  }
+});
+
+const rejectRefund = catchAsyncErrors(async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return next(new ErrorHandler("Order not found with this id.", 400));
+    }
+
+    const currentStatus = order.status;
+
+    if (currentStatus !== ORDER_STATUSES.PROCESSING_REFUND) {
+      return next(
+        new ErrorHandler(
+          `Cannot reject refund for order with status "${currentStatus}".`,
+          400
+        )
+      );
+    }
+
+    order.status = ORDER_STATUSES.DELIVERED;
+    order.refundInfo = {
+      ...order.refundInfo,
+      failedAt: Date.now(),
+    };
+
+    await order.save();
+
+    res.status(200).json({
+      success: true,
+      order,
+      message: "Refund request rejected.",
+    });
   } catch (error) {
     return next(new ErrorHandler(error.message, 500));
   }
@@ -128,3 +423,7 @@ exports.CreateOreder = CreateOreder;
 exports.getAllOrders = getAllOrders;
 exports.getAllOrdersOfShop = getAllOrdersOfShop;
 exports.UpdateOrderStatus = UpdateOrderStatus;
+exports.requestRefund = requestRefund;
+exports.acceptRefund = acceptRefund;
+exports.cancelOrder = cancelOrder;
+exports.rejectRefund = rejectRefund;
