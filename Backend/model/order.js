@@ -20,6 +20,16 @@ const orderSchema = new mongoose.Schema({
   status: {
     type: String,
     default: "Processing",
+    enum: [
+      "Processing",
+      "Transferred to delivery partner",
+      "On the way",
+      "Delivered",
+      "Processing refund",
+      "Refund Success",
+      "Refund Failed",
+      "Cancelled",
+    ],
   },
   paymentInfo: {
     id: {
@@ -27,6 +37,8 @@ const orderSchema = new mongoose.Schema({
     },
     status: {
       type: String,
+      enum: ["Pending", "Succeeded", "Failed", "Refunded"],
+      default: "Pending",
     },
     type: {
       type: String,
@@ -42,6 +54,27 @@ const orderSchema = new mongoose.Schema({
   createdAt: {
     type: Date,
     default: Date.now(),
+  },
+  refundInfo: {
+    requestedAt: {
+      type: Date,
+    },
+    acceptedAt: {
+      type: Date,
+    },
+    failedAt: {
+      type: Date,
+    },
+    refundAmount: {
+      type: Number,
+    },
+    reason: {
+      type: String,
+    },
+    stockReturned: {
+      type: Boolean,
+      default: false,
+    },
   },
 });
 
