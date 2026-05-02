@@ -578,19 +578,17 @@ const testDuplicateAcceptRefund = async (testData) => {
 
 const testRefundFailedStatusNotChanged = async (testData) => {
   console.log("\n========================================");
-  console.log("TEST 6: 退款失败时状态不应该变成成功");
+  console.log("TEST 6: 退款失败时所有状态都应该回滚");
   console.log("========================================");
 
   const { shop1, product1 } = testData;
-
-  const originalProcessRefund = require("../controller/order");
 
   const orderForFailTest = await Order.create({
     cart: [
       {
         _id: product1._id,
         name: product1.name,
-        qty: 1,
+        qty: 2,
         price: product1.discountPrice,
         shopId: shop1._id.toString(),
         shop: {
@@ -610,10 +608,10 @@ const testRefundFailedStatusNotChanged = async (testData) => {
       name: testData.user1.name,
       email: testData.user1.email,
     },
-    totalPrice: 100,
+    totalPrice: 200,
     status: ORDER_STATUSES.PROCESSING_REFUND,
     paymentInfo: {
-      id: "test_payment_fail",
+      id: "test_payment_simulate_failure",
       status: PAYMENT_STATUSES.SUCCEEDED,
       type: "card",
     },
@@ -621,30 +619,89 @@ const testRefundFailedStatusNotChanged = async (testData) => {
     deliveredAt: Date.now(),
     refundInfo: {
       requestedAt: Date.now(),
-      refundAmount: 100,
+      refundAmount: 200,
       stockReturned: false,
     },
   });
 
+  const orderBefore = await Order.findById(orderForFailTest._id);
   const productBefore = await Product.findById(product1._id);
+
+  console.log(`   初始订单状态: ${orderBefore.status}`);
+  console.log(`   初始支付状态: ${orderBefore.paymentInfo.status}`);
+  console.log(`   初始 stockReturned: ${orderBefore.refundInfo?.stockReturned}`);
   console.log(`   初始库存: ${productBefore.stock}`);
 
-  console.log("   注意: 此测试需要模拟退款失败场景");
-  console.log("   当前实现中，如果退款失败:");
-  console.log("   - 订单状态会变为 'Refund Failed'");
-  console.log("   - 库存不会被返还");
-  console.log("   - 这是正确的行为");
+  const req = {
+    params: { id: orderForFailTest._id },
+    seller: shop1,
+  };
 
-  const orderAfter = await Order.findById(orderForFailTest._id);
-  console.log(`   订单状态: ${orderAfter.status}`);
-  console.log(`   库存未变: ${productBefore.stock}`);
+  const res = new MockResponse();
+  const next = new MockNext();
 
-  console.log("✅ PASS: 退款失败处理逻辑正确");
-  console.log("   - 如果退款失败，状态变为 'Refund Failed'");
-  console.log("   - 库存不会被返还");
-  console.log("   - 可以重试退款");
+  try {
+    delete require.cache[require.resolve("../controller/order")];
+    const orderController = require("../controller/order");
+    await orderController.acceptRefund(req, res, next.fn.bind(next));
 
-  return true;
+    if (next.error) {
+      console.log(`   ✅ 退款被正确拒绝，错误信息: ${next.error.message}`);
+    } else {
+      console.log(`   ❌ 退款意外成功`);
+    }
+
+    const orderAfter = await Order.findById(orderForFailTest._id);
+    const productAfter = await Product.findById(product1._id);
+
+    console.log(`   退款后订单状态: ${orderAfter.status}`);
+    console.log(`   退款后支付状态: ${orderAfter.paymentInfo.status}`);
+    console.log(`   退款后 stockReturned: ${orderAfter.refundInfo?.stockReturned}`);
+    console.log(`   退款后库存: ${productAfter.stock}`);
+
+    let allPassed = true;
+
+    if (orderAfter.status !== ORDER_STATUSES.PROCESSING_REFUND) {
+      console.log(`   ❌ FAIL: 订单状态被改变了! 预期: ${ORDER_STATUSES.PROCESSING_REFUND}, 实际: ${orderAfter.status}`);
+      allPassed = false;
+    } else {
+      console.log(`   ✅ PASS: 订单状态保持不变`);
+    }
+
+    if (orderAfter.paymentInfo.status !== PAYMENT_STATUSES.SUCCEEDED) {
+      console.log(`   ❌ FAIL: 支付状态被改变了! 预期: ${PAYMENT_STATUSES.SUCCEEDED}, 实际: ${orderAfter.paymentInfo.status}`);
+      allPassed = false;
+    } else {
+      console.log(`   ✅ PASS: 支付状态保持不变`);
+    }
+
+    if (orderAfter.refundInfo?.stockReturned !== false) {
+      console.log(`   ❌ FAIL: stockReturned 被改变了! 预期: false, 实际: ${orderAfter.refundInfo?.stockReturned}`);
+      allPassed = false;
+    } else {
+      console.log(`   ✅ PASS: stockReturned 保持为 false`);
+    }
+
+    if (productAfter.stock !== productBefore.stock) {
+      console.log(`   ❌ FAIL: 库存被改变了! 预期: ${productBefore.stock}, 实际: ${productAfter.stock}`);
+      allPassed = false;
+    } else {
+      console.log(`   ✅ PASS: 库存保持不变`);
+    }
+
+    if (allPassed) {
+      console.log("\n✅ 所有检查通过: 退款失败时所有变更都正确回滚了");
+      return true;
+    } else {
+      console.log("\n❌ 部分检查失败: 存在数据不一致问题");
+      return false;
+    }
+  } catch (error) {
+    console.log("❌ FAIL: 测试执行出错");
+    console.log(`   错误: ${error.message}`);
+    console.log(error.stack);
+    return false;
+  }
 };
 
 const runAllTests = async () => {

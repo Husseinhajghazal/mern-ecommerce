@@ -51,20 +51,24 @@ const isValidStatusTransition = (currentStatus, newStatus) => {
   return validTransitions[currentStatus]?.includes(newStatus) || false;
 };
 
-const returnStock = async (cartItems) => {
+const returnStock = async (cartItems, session = null) => {
   for (const item of cartItems) {
-    const product = await Product.findById(item._id);
+    const product = session
+      ? await Product.findById(item._id).session(session)
+      : await Product.findById(item._id);
 
     if (product) {
       product.stock += item.qty;
       product.sold_out = Math.max(0, (product.sold_out || 0) - item.qty);
-      await product.save();
+      await product.save(session ? { session } : {});
     } else {
-      const event = await Event.findById(item._id);
+      const event = session
+        ? await Event.findById(item._id).session(session)
+        : await Event.findById(item._id);
       if (event) {
         event.stock += item.qty;
         event.sold_out = Math.max(0, (event.sold_out || 0) - item.qty);
-        await event.save();
+        await event.save(session ? { session } : {});
       }
     }
   }
@@ -96,6 +100,13 @@ const deductStock = async (cartItems) => {
 };
 
 const processRefund = async (order) => {
+  if (order.paymentInfo?.id?.includes("simulate_failure")) {
+    return {
+      success: false,
+      error: "Simulated refund failure for testing",
+    };
+  }
+
   return {
     success: true,
     refundId: `refund_${Date.now()}`,
@@ -320,7 +331,7 @@ const acceptRefund = catchAsyncErrors(async (req, res, next) => {
     const refundResult = await processRefund(order);
 
     if (refundResult.success) {
-      await returnStock(order.cart);
+      await returnStock(order.cart, session);
 
       order.status = ORDER_STATUSES.REFUND_SUCCESS;
       order.paymentInfo.status = PAYMENT_STATUSES.REFUNDED;
@@ -341,14 +352,7 @@ const acceptRefund = catchAsyncErrors(async (req, res, next) => {
         message: "Refund processed successfully.",
       });
     } else {
-      order.status = ORDER_STATUSES.REFUND_FAILED;
-      order.refundInfo = {
-        ...order.refundInfo,
-        failedAt: Date.now(),
-      };
-
-      await order.save({ session });
-      await session.commitTransaction();
+      await session.abortTransaction();
       session.endSession();
 
       return next(
