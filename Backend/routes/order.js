@@ -19,8 +19,28 @@ router.put(
   orderController.UpdateOrderStatus
 );
 
-router.put("/refund/:id", isAuthenticated, orderController.UpdateOrderStatus);
+router.put(
+  "/refund/:id",
+  isAuthenticated,
+  orderController.requestRefund
+);
 
-router.put("/accept-refund/:id", isSeller, orderController.UpdateOrderStatus);
+router.put(
+  "/accept-refund/:id",
+  isSeller,
+  orderController.acceptRefund
+);
+
+router.put(
+  "/reject-refund/:id",
+  isSeller,
+  orderController.rejectRefund
+);
+
+router.put(
+  "/cancel/:id",
+  isAuthenticated,
+  orderController.cancelOrder
+);
 
 module.exports = router;

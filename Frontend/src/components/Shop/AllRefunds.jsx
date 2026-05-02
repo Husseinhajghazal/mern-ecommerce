@@ -8,6 +8,13 @@ import { getAllOrdersOfShop } from "../../redux/actions/order";
 import Loader from "../Layout/Loader";
 import { AnimatePresence, motion } from "framer-motion";
 
+const ORDER_STATUSES = {
+  PROCESSING_REFUND: "Processing refund",
+  REFUND_SUCCESS: "Refund Success",
+  REFUND_FAILED: "Refund Failed",
+  CANCELLED: "Cancelled",
+};
+
 const AllRefunds = () => {
   const dispatch = useDispatch();
 
@@ -18,6 +25,16 @@ const AllRefunds = () => {
     dispatch(getAllOrdersOfShop(seller?._id));
   }, [dispatch, seller?._id]);
 
+  const getStatusDisplay = (status) => {
+    const statusMap = {
+      [ORDER_STATUSES.PROCESSING_REFUND]: "Processing Refund",
+      [ORDER_STATUSES.REFUND_SUCCESS]: "Refund Success",
+      [ORDER_STATUSES.REFUND_FAILED]: "Refund Failed",
+      [ORDER_STATUSES.CANCELLED]: "Cancelled",
+    };
+    return statusMap[status] || status;
+  };
+
   const columns = [
     { field: "id", headerName: "Order ID", minWidth: 100, flex: 0.7 },
     {
@@ -26,10 +43,12 @@ const AllRefunds = () => {
       minWidth: 100,
       flex: 0.7,
       cellClassName: (params) => {
-        if (params.formattedValue === "Delivered") {
+        if (params.formattedValue === "Refund Success") {
           return "greenColor";
-        } else {
+        } else if (params.formattedValue === "Refund Failed") {
           return "redColor";
+        } else {
+          return "orangeColor";
         }
       },
     },
@@ -74,14 +93,16 @@ const AllRefunds = () => {
   orders &&
     orders?.forEach((item) => {
       if (
-        item.status === "Processing refund" ||
-        item.status === "Refund Success"
+        item.status === ORDER_STATUSES.PROCESSING_REFUND ||
+        item.status === ORDER_STATUSES.REFUND_SUCCESS ||
+        item.status === ORDER_STATUSES.REFUND_FAILED ||
+        item.status === ORDER_STATUSES.CANCELLED
       )
         row.push({
           id: item._id,
           itemsQty: item.cart.length,
           date: item.createdAt.slice(0, 10),
-          status: item.status,
+          status: getStatusDisplay(item.status),
         });
     });
 

@@ -11,14 +11,25 @@ import { AiOutlineComment } from "react-icons/ai";
 import axios from "axios";
 import { toast } from "react-toastify";
 
+const ORDER_STATUSES = {
+  PROCESSING: "Processing",
+  TRANSFERRED: "Transferred to delivery partner",
+  ON_THE_WAY: "On the way",
+  DELIVERED: "Delivered",
+  PROCESSING_REFUND: "Processing refund",
+  REFUND_SUCCESS: "Refund Success",
+  REFUND_FAILED: "Refund Failed",
+  CANCELLED: "Cancelled",
+};
+
 const UserOrderDetails = () => {
   const { orders } = useSelector((state) => state.order);
   const { user } = useSelector((state) => state.user);
   const dispatch = useDispatch();
 
   const [selectedItem, setSelectedItem] = useState({});
-
   const [open, setOpen] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
 
   const { id } = useParams();
 
@@ -29,24 +40,113 @@ const UserOrderDetails = () => {
   const data = orders && orders.find((order) => order._id === id);
 
   const refundHandler = async () => {
-    await axios
-      .put(
+    if (isLoading) return;
+
+    if (!data) {
+      toast.error("Order not found.");
+      return;
+    }
+
+    if (data.status === ORDER_STATUSES.PROCESSING_REFUND) {
+      toast.error("Refund request is already in process.");
+      return;
+    }
+
+    if (data.status === ORDER_STATUSES.REFUND_SUCCESS) {
+      toast.error("Refund has already been processed.");
+      return;
+    }
+
+    if (data.status === ORDER_STATUSES.CANCELLED) {
+      toast.error("Order has already been cancelled.");
+      return;
+    }
+
+    if (data.status !== ORDER_STATUSES.DELIVERED) {
+      toast.error("Refund can only be requested for delivered orders.");
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      await axios.put(
         `https://ecommerce-server-ajsh.onrender.com/order/refund/${id}`,
-        { status: "Processing refund" },
+        {},
         {
           headers: {
             Authorization: localStorage.getItem("token"),
           },
         }
-      )
-      .then((res) => {
-        toast.success("Your request waiting the acceptance of seller.");
-        dispatch(getAllOrders(user?._id));
-      })
-      .catch((error) => toast.error(error.response.data.message));
+      );
+      toast.success("Your request is waiting for the seller's acceptance.");
+      dispatch(getAllOrders(user?._id));
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Failed to request refund.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const cancelOrderHandler = async () => {
+    if (isLoading) return;
+
+    if (!data) {
+      toast.error("Order not found.");
+      return;
+    }
+
+    if (data.status !== ORDER_STATUSES.PROCESSING) {
+      toast.error("Only processing orders can be cancelled.");
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      await axios.put(
+        `https://ecommerce-server-ajsh.onrender.com/order/cancel/${id}`,
+        {},
+        {
+          headers: {
+            Authorization: localStorage.getItem("token"),
+          },
+        }
+      );
+      toast.success("Order cancelled successfully.");
+      dispatch(getAllOrders(user?._id));
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Failed to cancel order.");
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   let myPrice = 0;
+
+  const getStatusDisplay = (status) => {
+    const statusMap = {
+      [ORDER_STATUSES.PROCESSING]: "Processing",
+      [ORDER_STATUSES.TRANSFERRED]: "Transferred to delivery partner",
+      [ORDER_STATUSES.ON_THE_WAY]: "On the way",
+      [ORDER_STATUSES.DELIVERED]: "Delivered",
+      [ORDER_STATUSES.PROCESSING_REFUND]: "Processing Refund",
+      [ORDER_STATUSES.REFUND_SUCCESS]: "Refund Success",
+      [ORDER_STATUSES.REFUND_FAILED]: "Refund Failed",
+      [ORDER_STATUSES.CANCELLED]: "Cancelled",
+    };
+    return statusMap[status] || status;
+  };
+
+  const getPaymentStatusDisplay = (paymentStatus) => {
+    const statusMap = {
+      Pending: "Pending",
+      Succeeded: "Succeeded",
+      Failed: "Failed",
+      Refunded: "Refunded",
+    };
+    return statusMap[paymentStatus] || paymentStatus;
+  };
 
   return (
     <div className={`py-4 min-h-screen ${styles.section}`}>
@@ -107,6 +207,11 @@ const UserOrderDetails = () => {
         <h5 className="pt-3 text-[18px]">
           Total Price: <strong>{myPrice}$</strong>
         </h5>
+        {data?.refundInfo?.refundAmount && (
+          <h5 className="pt-2 text-[16px] text-red-500">
+            Refund Amount: <strong>{data.refundInfo.refundAmount}$</strong>
+          </h5>
+        )}
       </div>
       <br />
       <br />
@@ -127,24 +232,67 @@ const UserOrderDetails = () => {
           <h4 className="text-[20px]">type: {data?.paymentInfo?.type}</h4>
           <h4 className="text-[20px]">
             Status:{" "}
-            {data?.paymentInfo?.status ? data?.paymentInfo?.status : "Not Paid"}
+            {data?.paymentInfo?.status
+              ? getPaymentStatusDisplay(data?.paymentInfo?.status)
+              : "Not Paid"}
           </h4>
         </div>
         <div className="w-full 800px:w-[40%]">
           <h4 className="pt-3 text-[20px] font-[600]">Order Info:</h4>
-          <h4 className="text-[20px]">Status: {data?.status}</h4>
+          <h4 className="text-[20px]">
+            Status: {data ? getStatusDisplay(data.status) : ""}
+          </h4>
+          {data?.refundInfo?.requestedAt && (
+            <h4 className="text-[16px] text-[#00000084]">
+              Refund Requested: {data.refundInfo.requestedAt?.slice(0, 10)}
+            </h4>
+          )}
         </div>
       </div>
-      {data?.status === "Delivered" && (
+      {data?.status === ORDER_STATUSES.PROCESSING && (
+        <>
+          <br />
+          <br />
+          <button
+            type="button"
+            onClick={cancelOrderHandler}
+            disabled={isLoading}
+            className={`${styles.button} bg-gray-500 hover:bg-gray-300 ${isLoading ? "opacity-50 cursor-not-allowed" : ""}`}
+          >
+            {isLoading ? "Processing..." : "Cancel Order"}
+          </button>
+        </>
+      )}
+      {data?.status === ORDER_STATUSES.DELIVERED && (
         <>
           <br />
           <br />
           <button
             type="button"
             onClick={refundHandler}
-            className={`${styles.button} bg-red-500 hover:bg-red-300`}
+            disabled={isLoading}
+            className={`${styles.button} bg-red-500 hover:bg-red-300 ${isLoading ? "opacity-50 cursor-not-allowed" : ""}`}
           >
-            Refund it
+            {isLoading ? "Processing..." : "Request Refund"}
+          </button>
+        </>
+      )}
+      {data?.status === ORDER_STATUSES.REFUND_FAILED && (
+        <>
+          <br />
+          <br />
+          <div className="p-4 bg-red-100 rounded-lg">
+            <p className="text-red-700">
+              Refund failed. Please contact support or try again.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={refundHandler}
+            disabled={isLoading}
+            className={`${styles.button} bg-red-500 hover:bg-red-300 mt-4 ${isLoading ? "opacity-50 cursor-not-allowed" : ""}`}
+          >
+            {isLoading ? "Processing..." : "Request Refund Again"}
           </button>
         </>
       )}
